@@ -1,0 +1,70 @@
+# Contexte
+
+Notre fournisseur d'identité **[PISE]** délivre maintenant des **tokens JWE** (JSON Web Encryption, format compact en 5 segments séparés par des points) au lieu de **tokens opaques**.
+L'application console .NET de ce dépôt ([NOM_SOLUTION / NOM_PROJET]) :
+1. se connecte à [PISE] pour obtenir un token (flux : [client_credentials / password / autre]),
+2. appelle l'API [NOM_API] avec ce token (en-tête `Authorization: Bearer ...`).
+
+**Objectif** : prouver que ce changement de format n'a aucun impact sur l'application. Pour cela, isole les appels de connexion à [PISE] et les appels à l'API dans un banc de test exécutable, puis vérifie que l'authentification et les appels fonctionnent toujours.
+
+# Règles à respecter
+
+- **Ne modifie pas le code de production** sans me demander d'abord. Si une correction semble nécessaire, décris-la et attends ma validation.
+- Le banc de test **réutilise les classes existantes** de l'application (services d'auth, HttpClient, handlers). Ne réécris pas ta propre version des appels, sinon le test ne prouve rien.
+- **Aucun secret dans le code ni dans le dépôt** : `client_id`, `client_secret` et URLs passent par `dotnet user-secrets` ou des variables d'environnement.
+- **N'affiche jamais un token en entier** dans les logs ni dans la console : seulement les 10 premiers caractères, sa longueur et son nombre de segments.
+- Si une information te manque (URL, flux d'auth, scope), **arrête-toi et pose la question**, ne l'invente pas.
+
+# Tâches
+
+## Tâche 1 : Cartographier le code d'authentification et d'appel API
+Parcours la solution et liste précisément, avec fichier et ligne :
+- où et comment le token est demandé à [PISE] (endpoint, flux, bibliothèque : `HttpClient` brut, `IdentityModel`, MSAL, autre) ;
+- où le token est stocké ou mis en cache, et comment son expiration est gérée (`expires_in` de la réponse, ou lecture du claim `exp` dans le token) ;
+- où il est injecté dans les appels API (`DelegatingHandler`, en-tête posé à la main, etc.) ;
+- la gestion du refresh, du renouvellement et des erreurs 401.
+
+**Livrable** : un tableau « Composant / Fichier:ligne / Rôle ».
+
+## Tâche 2 : Repérer les points de fragilité liés au format du token
+Cherche dans tout le code (y compris les tests et la config) tout ce qui suppose un token opaque ou un JWT signé lisible, notamment :
+- un parsing ou une lecture du contenu du token : `JwtSecurityTokenHandler.ReadJwtToken`, `JsonWebTokenHandler`, `Split('.')`, décodage Base64 du payload, lecture de claims côté client. **Un JWE est chiffré : son contenu n'est pas lisible par le client** ;
+- une validation de format : regex, longueur maximale, nombre de segments attendu ;
+- une limite de taille : colonne en base, champ de fichier, variable tronquée, taille d'en-tête HTTP. **Un JWE est nettement plus long qu'un token opaque** ;
+- un passage du token dans une URL ou une query string (encodage) ;
+- des appels à un endpoint d'**introspection** ;
+- des logs qui tronquent ou exposent le token.
+
+**Livrable** : la liste des risques, chacun classé **Bloquant / À surveiller / Sans impact**, avec sa justification.
+
+## Tâche 3 : Créer le banc de test isolé
+Crée un projet de test séparé `[NOM_PROJET].AuthSmokeTests` (xUnit), ajouté à la solution, qui référence le projet de l'application :
+- configuration lue depuis user-secrets ou variables d'environnement (`Pise:Authority`, `Pise:ClientId`, `Pise:ClientSecret`, `Pise:Scope`, `Api:BaseUrl`, `Api:TestEndpoint`) ;
+- construction des services **avec la même configuration d'injection de dépendances que l'application** (réutilise la méthode d'enregistrement existante si elle existe) ;
+- tests marqués `[Trait("Category", "Integration")]` pour pouvoir les exclure de la CI standard.
+
+## Tâche 4 : Écrire les cas de test
+| # | Cas | Résultat attendu |
+|---|-----|------------------|
+| T1 | Obtenir un token auprès de [PISE] | Succès, token non vide, `token_type` = Bearer, `expires_in` > 0 |
+| T2 | Vérifier le format du token | 5 segments (JWE compact) ; afficher la longueur et l'en-tête décodé (`alg`, `enc`), qui n'est pas chiffré |
+| T3 | Appeler l'endpoint [Api:TestEndpoint] avec le token, via le client de l'application | HTTP 200 et réponse désérialisable dans le modèle existant |
+| T4 | Appeler l'API sans token | HTTP 401 (vérifie que T3 n'est pas un faux positif) |
+| T5 | Appeler l'API avec un token altéré (un caractère modifié) | HTTP 401 |
+| T6 | Deux appels successifs | Le cache est utilisé : un seul appel à [PISE] |
+| T7 | Token expiré ou cache invalidé (forcer l'expiration si le code le permet) | Renouvellement automatique, puis appel API réussi |
+| T8 | Chaque point « Bloquant » ou « À surveiller » de la tâche 2 | Un test dédié qui démontre le comportement réel |
+
+Si un cas n'est pas réalisable (par exemple, pas de refresh dans le code), indique-le et explique pourquoi au lieu de le contourner.
+
+## Tâche 5 : Exécuter et rendre compte
+Lance `dotnet test --filter Category=Integration` et produis un fichier `docs/validation-jwe.md` contenant :
+1. un résumé en une phrase : **impact / aucun impact** ;
+2. la cartographie de la tâche 1 ;
+3. les risques de la tâche 2 et leur statut après les tests ;
+4. le résultat de chaque test (OK / KO / non exécuté), avec la sortie console utile, tokens masqués ;
+5. les corrections proposées (non appliquées) et les questions ouvertes ;
+6. la commande pour relancer les tests.
+
+# Critère de fin
+Tous les tests T1 à T7 passent contre l'environnement [RECETTE], ou chaque échec est expliqué avec sa cause racine. Le rapport est rédigé et aucun fichier de production n'a été modifié sans mon accord.
