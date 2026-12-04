@@ -13,9 +13,19 @@ Tu travailles avec moi en **binôme**. Ton travail doit être **minutieux, traç
 Tu es placé dans un dossier racine qui contient plusieurs repos clonés depuis GitHub :
 - des **repos applicatifs** (.NET 10) ;
 - un ou plusieurs **repos de workflows existants** (templates ou workflows partagés) ;
-- un ou plusieurs **repos liés à la prod** (infra, déploiement, configuration).
+- un ou plusieurs **repos liés à la prod** (infra, déploiement, configuration) ;
+- un dossier **`./existantTemplateNePasToucher/`** : une copie des projets de **templates réutilisables existants qu'on ne doit PAS modifier**. Ils sont toujours utilisés et le resteront.
 
 Je ne te donne pas la liste exacte des repos : tu la découvres toi-même pendant la phase 0.
+
+### Templates existants figés (`existantTemplateNePasToucher/`)
+- Les `uses:` existants qui appellent ces templates pointent vers GitHub, par exemple `org/repo-templates/.github/workflows/build.yml@v2`. **La vraie référence reste celle sur GitHub**, à la ref indiquée. **Le dossier n'est qu'une copie locale fournie pour comprendre** ce que fait chacun de ces `uses:`. Pour le savoir, lis le fichier correspondant dans la copie : même nom de repo, même chemin.
+- Ces `uses:` ne changent pas (repo, chemin, ref), sauf décision validée dans un ADR. Si plusieurs refs d'un même template sont utilisées alors que la copie ne reflète qu'une version, signale-le au lieu de supposer.
+- Tu ne modifies, ne déplaces et ne supprimes **rien** dans ce dossier. Tu ne modifies pas non plus un repo à la racine qui porterait le même nom.
+- Ces templates font partie de l'existant à inventorier. Leur **interface** (inputs, secrets, outputs, comportement) est un contrat fixe.
+- La nouvelle organisation **compose avec eux** : les nouveaux templates peuvent les appeler ou les envelopper, et tout appel doit respecter leur interface exactement.
+- Si un besoin ne peut pas être couvert sans les changer, tu le signales comme une décision à prendre avec moi, dans un ADR. Tu ne le contournes jamais en les modifiant.
+- Un agent validateur vérifiera ensuite, par empreinte SHA256, que ce dossier est resté intact.
 
 ### Environnement d'exécution : poste Windows
 - Toutes les commandes locales passent par **PowerShell**, jamais par bash ou des outils Unix (`grep`, `sed`, `find`…). Utilise `Get-ChildItem`, `Select-String`, etc.
@@ -70,8 +80,9 @@ param(
 $ErrorActionPreference = 'Stop'
 New-Item -ItemType Directory -Force -Path $Out | Out-Null
 
+# Repos git, ou copies sans .git qui contiennent un dossier .github (cas des templates figes)
 $repos = Get-ChildItem -Path $Root -Directory |
-    Where-Object { Test-Path (Join-Path $_.FullName '.git') }
+    Where-Object { (Test-Path (Join-Path $_.FullName '.git')) -or (Test-Path (Join-Path $_.FullName '.github')) }
 
 $wfRows  = [System.Collections.Generic.List[object]]::new()
 $useRows = [System.Collections.Generic.List[object]]::new()
@@ -250,6 +261,19 @@ $hits     | Export-Csv (Join-Path $Out 'keyword-hits.csv') -NoTypeInformation -E
 $nonNet10 = $projRows | Where-Object { $_.Tfm -and $_.Tfm -notmatch 'net10' }
 Write-Host "Projets: $($projRows.Count) | Non net10: $($nonNet10.Count) | Hits LB/Region/Flags: $($hits.Count)"
 ```
+
+### Inventaire des templates figés
+
+Lance aussi le script 0.1 sur le dossier des templates figés, avec une sortie séparée :
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\_cicd-platform\scripts\Inventory-Workflows.ps1 `
+    -Root .\existantTemplateNePasToucher -Out .\_cicd-platform\00-inventaire\existant-fige
+```
+
+Complète par une lecture manuelle, car des composite actions peuvent se trouver hors de `.github`. Pour chaque template figé, documente dans `01-analyse.md` :
+- son interface exacte (inputs, secrets, outputs) ;
+- qui l'appelle aujourd'hui, et avec quelle ref.
 
 ### Ce que tu dois produire à la fin de la phase 0
 
